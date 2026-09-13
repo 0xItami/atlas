@@ -1,0 +1,184 @@
+name: atlas-platform
+
+x-python-service: &python-service
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-atlas}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-atlas}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-atlas} -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    ports: ["5432:5432"]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init-databases.sql:/docker-entrypoint-initdb.d/databases.sql:ro
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    ports: ["6379:6379"]
+    volumes:
+      - redis-data:/data
+
+  market-migrate:
+    build: ../atlas-market-data
+    environment:
+      ATLAS_DATABASE_URL: postgresql+asyncpg://atlas:atlas@postgres:5432/atlas_market
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  market-api:
+    <<: *python-service
+    build: ../atlas-market-data
+    environment: &market-environment
+      ATLAS_DATABASE_URL: postgresql+asyncpg://atlas:atlas@postgres:5432/atlas_market
+      ATLAS_REDIS_URL: redis://redis:6379/0
+    ports: ["8011:8000"]
+    depends_on:
+      market-migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  market-worker:
+    <<: *python-service
+    build: ../atlas-market-data
+    environment: *market-environment
+    command: ["atlas", "worker"]
+    depends_on:
+      market-migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  market-simulator:
+    build: ../atlas-market-data
+    environment: *market-environment
+    command: ["atlas", "ingest-simulated", "AAPL", "MSFT", "NVDA"]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  execution-migrate:
+    build: ../atlas-execution
+    environment:
+      ATLAS_EXECUTION_DATABASE_URL: postgresql+asyncpg://atlas:atlas@postgres:5432/atlas_execution
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  execution-api:
+    <<: *python-service
+    build: ../atlas-execution
+    environment: &execution-environment
+      ATLAS_EXECUTION_DATABASE_URL: postgresql+asyncpg://atlas:atlas@postgres:5432/atlas_execution
+      ATLAS_EXECUTION_REDIS_URL: redis://redis:6379/0
+    ports: ["8002:8000"]
+    depends_on:
+      execution-migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  execution-worker:
+    <<: *python-service
+    build: ../atlas-execution
+    environment: *execution-environment
+    command: ["atlas-execution", "worker"]
+    depends_on:
+      execution-migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  portfolio-migrate:
+    build: ../atlas-portfolio
+    environment:
+      ATLAS_PORTFOLIO_DATABASE_URL: postgresql+asyncpg://atlas:atlas@postgres:5432/atlas_portfolio
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  portfolio-api:
+    <<: *python-service
+    build: ../atlas-portfolio
+    environment: &portfolio-environment
+      ATLAS_PORTFOLIO_DATABASE_URL: postgresql+asyncpg://atlas:atlas@postgres:5432/atlas_portfolio
+      ATLAS_PORTFOLIO_REDIS_URL: redis://redis:6379/0
+    ports: ["8003:8000"]
+    depends_on:
+      portfolio-migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  portfolio-worker:
+    <<: *python-service
+    build: ../atlas-portfolio
+    environment: *portfolio-environment
+    command: ["atlas-portfolio", "worker"]
+    depends_on:
+      portfolio-migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  strategy-api:
+    <<: *python-service
+    build: ../atlas-strategy-engine
+    environment:
+      ATLAS_STRATEGY_REDIS_URL: redis://redis:6379/0
+      ATLAS_STRATEGY_EXECUTION_URL: http://execution-api:8000
+    ports: ["8004:8000"]
+
+  strategy-worker:
+    <<: *python-service
+    build: ../atlas-strategy-engine
+    environment:
+      ATLAS_STRATEGY_REDIS_URL: redis://redis:6379/0
+      ATLAS_STRATEGY_EXECUTION_URL: http://execution-api:8000
+    command: ["atlas-strategy", "worker"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      execution-api:
+        condition: service_started
+
+  web:
+    build: ../atlas-web
+    environment:
+      MARKET_DATA_URL: http://market-api:8000
+      EXECUTION_URL: http://execution-api:8000
+      PORTFOLIO_URL: http://portfolio-api:8000
+      STRATEGY_URL: http://strategy-api:8000
+    ports: ["3000:3000"]
+    depends_on:
+      - market-api
+      - execution-api
+      - portfolio-api
+      - strategy-api
+
+volumes:
+  postgres-data:
+  redis-data:
