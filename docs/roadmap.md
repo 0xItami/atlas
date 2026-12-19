@@ -5,10 +5,11 @@ Atlas is deliberately built as an extensible platform rather than a finished bro
 ## Implemented platform core
 
 - Normalized simulated market-data ingestion, durable history, and WebSocket fan-out
-- Order validation, idempotent submission, explicit lifecycle, and simulated fills
+- Order validation, idempotent submission, explicit lifecycle, and fills at simulated market prices
+- Limit orders that rest until the market reaches them
 - Transactional execution outbox and replay-safe consumer inboxes
 - Fill ledger, long/short average-cost accounting, and position projections
-- Moving-average strategy runtime with backtest parity and idempotent order commands
+- Moving-average strategies that share signal logic with their backtests and send idempotent orders
 - Operator dashboard, metrics, containers, CI, container publishing, Kubernetes, and runbooks
 
 ## Next production-depth milestones

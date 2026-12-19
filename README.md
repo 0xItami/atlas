@@ -1,51 +1,62 @@
 # Atlas
 
-Atlas is a multi-repository trading-systems portfolio: independent services cooperate through
-explicit HTTP and event contracts while retaining separate data ownership, deployment, tests, and
-operating boundaries.
+[![CI](https://github.com/0xItami/atlas/actions/workflows/ci.yml/badge.svg)](https://github.com/0xItami/atlas/actions/workflows/ci.yml)
 
-This repository is the platform map and local composition root. Application code lives in sibling
-repositories.
+Atlas is an event-driven paper-trading platform built from small, independent services. A simulated
+market feed drives a strategy engine, which places orders with an execution service. The resulting
+fills update a portfolio ledger and a live dashboard.
 
-> Atlas is a paper-trading and engineering system. It does not provide investment advice or send
-> orders to a live broker.
+The interesting part is what happens when something breaks. Orders and fills survive crashed
+workers, database outages, and duplicated messages, and automated tests reproduce those failures
+against real PostgreSQL and Redis.
 
-## Repositories
+> Atlas is a paper-trading and engineering system. Its market data is simulated. It does not provide
+> investment advice or send orders to a live broker.
 
-| Repository | Responsibility | Local port |
-|---|---|---:|
-| `atlas-market-data` | Provider ingestion, normalization, history, live WebSockets | 8011 |
-| `atlas-execution` | Order management, risk checks, simulated execution, outbox relay | 8002 |
-| `atlas-portfolio` | Positions, immutable fill ledger, realized and unrealized P&L | 8003 |
-| `atlas-strategy-engine` | Strategy lifecycle, market-event consumption, backtesting | 8004 |
-| `atlas-web` | Operator and trader dashboard | 3000 |
-| `atlas-infrastructure` | Kubernetes and observability assets | — |
+![Atlas dashboard running on simulated market data](docs/images/dashboard.jpg)
 
-Each service can run alone. This repository's Compose file runs the platform as a system.
+## Services
+
+| Repository | What it does | Built with | Local port |
+|---|---|---|---:|
+| [`atlas-market-data`](https://github.com/0xItami/atlas-market-data) | Ingests trades and quotes, stores their history, and streams them live over WebSockets | Python, FastAPI, PostgreSQL, Redis | 8011 |
+| [`atlas-execution`](https://github.com/0xItami/atlas-execution) | Accepts orders, applies risk limits, and fills them at the simulated market price | Python, FastAPI, PostgreSQL, Redis | 8002 |
+| [`atlas-portfolio`](https://github.com/0xItami/atlas-portfolio) | Turns fills into an immutable ledger, positions, and realized P&L | Python, FastAPI, PostgreSQL, Redis | 8003 |
+| [`atlas-strategy-engine`](https://github.com/0xItami/atlas-strategy-engine) | Runs moving-average strategies on live events and backtests them on supplied prices | Python, FastAPI, Redis | 8004 |
+| [`atlas-web`](https://github.com/0xItami/atlas-web) | Read-only dashboard for positions, orders, prices, and strategies | TypeScript, Next.js, React | 3000 |
+| [`atlas-infrastructure`](https://github.com/0xItami/atlas-infrastructure) | Kubernetes manifests, Prometheus, and Grafana | Kustomize, Docker | — |
+
+This repository ties them together. It holds the architecture documents, the event contracts, the
+Compose file that runs the whole platform, and an end-to-end smoke test. Each service also runs
+alone.
 
 ## Event flow
 
 ```mermaid
 flowchart LR
-    Provider --> MD[Market Data]
+    Provider[Simulated feed] --> MD[Market Data]
     MD -->|market events| Redis[(Redis Streams)]
-    MD -->|live prices| WS[WebSocket API]
-    Redis --> Strategy[Strategy Engine]
-    Strategy -->|order request| Execution[Execution Service]
-    User[Dashboard/User] -->|order request| Execution
+    Redis -->|prices| Strategy[Strategy Engine]
+    Redis -->|prices| Execution[Execution Service]
+    Strategy -->|order request| Execution
+    Client[API client] -->|order request| Execution
     Execution -->|execution events| Redis
-    Redis --> Portfolio[Portfolio Service]
+    Redis -->|fills| Portfolio[Portfolio Service]
     Portfolio -->|positions and P&L| Web[Atlas Web]
-    WS --> Web
-    Execution --> Web
+    MD -->|recent events| Web
+    Execution -->|orders| Web
+    Strategy -->|strategies| Web
 ```
 
 ## Run the complete platform
 
-Place this repository beside all sibling Atlas repositories, then run:
+Requirements: Git and Docker with Compose. Clone every repository into the same folder:
 
 ```bash
-cp .env.example .env
+for name in atlas atlas-market-data atlas-execution atlas-portfolio atlas-strategy-engine atlas-web; do
+  git clone https://github.com/0xItami/$name.git
+done
+cd atlas
 docker compose up --build
 ```
 
@@ -57,6 +68,31 @@ After the services are healthy, exercise the entire order-to-position path:
 ```bash
 python scripts/smoke.py
 ```
+
+Then start a strategy and watch its orders appear on the dashboard:
+
+```bash
+curl -X POST http://localhost:8004/v1/strategies \
+  -H "Content-Type: application/json" \
+  -d '{"name":"AAPL crossover","symbol":"AAPL","short_window":2,"long_window":3,"quantity":"1"}'
+```
+
+## Failure behaviour covered by tests
+
+| Failure | Result |
+|---|---|
+| An order is cancelled while the execution worker is behind | Later orders still fill; the cancelled one does not |
+| A worker dies after reading a message | The next worker finishes the work |
+| The portfolio database goes down during a fill | The fill is retried first, so average cost and P&L stay correct |
+| The same order or fill arrives twice | It takes effect once |
+| A message is malformed | It does not block the messages behind it |
+
+## Current limits
+
+Market data is simulated, the strategy is a simple moving-average crossover, and there is no login
+or account authorization, so the platform must not be exposed to the internet. P&L is realized only.
+The Kubernetes manifests are rendered in CI but have not been run on a live cluster. The
+[roadmap](docs/roadmap.md) lists what would come next.
 
 ## Contracts
 
@@ -76,4 +112,5 @@ deduplicate by immutable event ID.
 
 See [`docs/system-architecture.md`](docs/system-architecture.md) for failure behavior and
 [`docs/repository-strategy.md`](docs/repository-strategy.md) for why these boundaries are separate.
-The current scope and next production milestones are explicit in [`docs/roadmap.md`](docs/roadmap.md).
+
+Licensed under the MIT License.

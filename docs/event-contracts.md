@@ -4,7 +4,7 @@ All timestamps are RFC 3339 UTC values. IDs are UUIDs. Decimal values are serial
 
 ## Market event
 
-Stream: `atlas:market-events`
+Stream: `atlas:market-events`. Execution reads current prices from it, and strategy consumes trades.
 
 ```json
 {
@@ -60,4 +60,9 @@ Stream: `atlas:execution-events`
 
 The execution event ID is the portfolio service's inbox key. Replaying the same event cannot create
 a second ledger entry.
+
+## Dead-letter streams
+
+An event that cannot be parsed moves to `<stream>:dead-letter` with `original_message_id`, `reason`,
+and the original `event` payload.
 
